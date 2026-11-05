@@ -3,6 +3,7 @@ import threading
 import tkinter as tk
 from collections import deque
 import vgamepad as vg
+import macro
 import pygame
 import math
 from config import cfg, save_config
@@ -29,6 +30,7 @@ buttons_pressed = set()
 triggers_pressed = set()
 physically_pressed_keys = set()
 left_stick_state = {"x": 0.0, "y": 0.0}
+right_stick_state = {"x": 0.0, "y": 0.0}
 limiter_active = False
 raw_mouse_x = 0.0
 raw_mouse_y = 0.0
@@ -39,11 +41,13 @@ screen_center = update_screen_center()
 
 
 def reset_input_states():
-    global left_stick_state
+    global left_stick_state, right_stick_state
     buttons_pressed.clear()
     triggers_pressed.clear()
     left_stick_state["x"] = 0.0
     left_stick_state["y"] = 0.0
+    right_stick_state["x"] = 0.0
+    right_stick_state["y"] = 0.0
 
 
 def reevaluate_active_inputs():
@@ -106,7 +110,6 @@ def simulate_key_press(kname):
             break
         if ci.get("bind_key") == kname:
             target = ci.get("target")
-            # Käsittele dpad_left ja dpad_right mukautetuissa kohteissa
             if target == "dpad_left":
                 buttons_pressed.add("DPAD_LEFT")
             elif target == "dpad_right":
@@ -124,6 +127,13 @@ def simulate_key_press(kname):
             elif dirk == "down": left_stick_state["y"] = -1.0
             elif dirk == "left": left_stick_state["x"] = -1.0
             elif dirk == "right": left_stick_state["x"] = 1.0
+
+    for dirk, keybind in cfg.get("right_stick", {}).items():
+        if keybind == kname:
+            if dirk == "up": right_stick_state["y"] = 1.0
+            elif dirk == "down": right_stick_state["y"] = -1.0
+            elif dirk == "left": right_stick_state["x"] = -1.0
+            elif dirk == "right": right_stick_state["x"] = 1.0
 
     for mkey, keybind in cfg.get("menu_buttons", {}).items():
         if keybind == kname:
@@ -165,6 +175,8 @@ def bind_and_save(target_type, target_key, bind_name, widget=None):
         cfg["custom_inputs"][idx]["bind_key"] = bind_name
     elif target_type == "leftstick":
         cfg["left_stick"][target_key] = bind_name
+    elif target_type == "rightstick":
+            cfg["right_stick"][target_key] = bind_name
     elif target_type == "limiter":
         cfg["left_stick_limiter"]["bind_key"] = bind_name
     elif target_type == "menu":
@@ -177,6 +189,13 @@ def bind_and_save(target_type, target_key, bind_name, widget=None):
         cfg[target_key] = bind_name
     elif target_type == "hotkey_passthrough":
         cfg["hotkeys"]["toggle_passthrough"] = bind_name
+    elif target_type == "macro":
+        idx = int(target_key)
+        if idx < len(macro.loaded_macros):
+            macro.loaded_macros[idx]["bind_key"] = bind_name
+            macro.save_macros()
+            if app_instance and hasattr(app_instance, "refresh_macro_tree"):
+                app_instance.refresh_macro_tree()
 
     save_config(cfg)
 
@@ -188,6 +207,21 @@ def bind_and_save(target_type, target_key, bind_name, widget=None):
                 target_widget.delete(0, tk.END)
                 target_widget.insert(0, bind_name)
             except Exception: pass
+    target_widget = widget or recording_widget
+    if target_type == "macro" and target_widget:
+        try:
+            target_widget.config(text="Bind")
+        except Exception:
+            pass
+    elif target_widget:
+        try: 
+            target_widget.config(text=bind_name)
+        except Exception:
+            try:
+                target_widget.delete(0, tk.END)
+                target_widget.insert(0, bind_name)
+            except Exception: 
+                pass
 
 
 def start_recording(target_type, key_name, widget):
@@ -225,6 +259,8 @@ def clear_binding(target_type, key_name, widget):
             cfg["custom_inputs"][idx]["bind_key"] = ""
     elif target_type == "leftstick":
         cfg["left_stick"][key_name] = ""
+    elif target_type == "rightstick":
+            cfg["right_stick"][key_name] = ""
     elif target_type == "limiter":
         cfg["left_stick_limiter"]["bind_key"] = ""
     elif target_type == "menu":
@@ -314,12 +350,20 @@ def on_key_press_raw(kname):
         if cfg.get("left_stick_limiter", {}).get("disable_on_run", False):
             limiter_active = False
 
+    # Tarkistetaan ja laukaistaan makrot (PRESS)
+    if macro.check_and_trigger_macros(kname, "press"):
+        return
+
     simulate_key_press(kname)
 
 
 def on_key_release_raw(kname):
     global limiter_active
     if not cfg.get("emulation_enabled", True):
+        return
+
+    # Tarkistetaan ja laukaistaan makrot (RELEASE)
+    if macro.check_and_trigger_macros(kname, "release"):
         return
 
     lk = cfg.get("left_stick_limiter", {}).get("bind_key", "ctrl_l").lower()
@@ -374,6 +418,13 @@ def on_key_release_raw(kname):
             elif dirk == "left" and left_stick_state["x"] < 0: left_stick_state["x"] = 0.0
             elif dirk == "right" and left_stick_state["x"] > 0: left_stick_state["x"] = 0.0
 
+    for dirk, keybind in cfg.get("right_stick", {}).items():
+        if keybind == kname:
+            if dirk == "up" and right_stick_state["y"] > 0: right_stick_state["y"] = 0.0
+            elif dirk == "down" and right_stick_state["y"] < 0: right_stick_state["y"] = 0.0
+            elif dirk == "left" and right_stick_state["x"] < 0: right_stick_state["x"] = 0.0
+            elif dirk == "right" and right_stick_state["x"] > 0: right_stick_state["x"] = 0.0
+
     for mkey, keybind in cfg.get("menu_buttons", {}).items():
         if keybind == kname:
             if mkey == "select" and "A" in buttons_pressed: buttons_pressed.discard("A")
@@ -404,6 +455,11 @@ def on_click(x, y, keyname, pressed):
             if app_instance:
                 try: app_instance.status_var.set(f"Bound {keyname}")
                 except Exception: pass
+        return
+
+    # Huomioidaan hiiren klikkaukset myös makrojen vapautuksessa/painalluksessa
+    event_type = "press" if pressed else "release"
+    if macro.check_and_trigger_macros(keyname, event_type):
         return
 
     for ps_key, entry in cfg.get("keyboard", {}).items():
@@ -608,7 +664,8 @@ def update_loop():
                 try:
                     gamepad.reset()
                     gamepad.update()
-                except Exception: pass
+                except Exception:
+                    pass
 
             elapsed = time.perf_counter() - start_time
             sleep_time = period - elapsed
@@ -617,6 +674,7 @@ def update_loop():
             continue
 
         pixel_to_unit = float(cfg.get("mouse", {}).get("pixel_to_unit", 100.0))
+        dpi_mult = float(cfg.get("mouse", {}).get("dpi_multiplier", 1.0))
 
         if cfg.get("profiles_enabled", False) and current_profile_context in ("vehicle", "plane"):
             p_data = cfg.get("mouse_profiles", {}).get(current_profile_context, {})
@@ -645,6 +703,7 @@ def update_loop():
         target_lt, target_rt = 0, 0
         active_buttons = set(buttons_pressed)
 
+        # 1. PASSTHROUGH (Sovelletaan fyysisen ohjaimen syötteet jos päällä)
         pt_config = cfg.get("controller_passthrough", {"enabled": False, "selected_index": 0})
 
         if pt_config.get("enabled", False):
@@ -655,7 +714,8 @@ def update_loop():
             if target_idx < j_count:
                 try:
                     js = pygame.joystick.Joystick(target_idx)
-                    if not js.get_init(): js.init()
+                    if not js.get_init():
+                        js.init()
 
                     bindings = pt_config.get("bindings", {})
 
@@ -699,34 +759,30 @@ def update_loop():
                     if ry_pos_p: target_ry += ry_pos_v
                     if ry_neg_p: target_ry -= ry_neg_v
 
-                    target_lx = max(-1.0, min(1.0, target_lx))
-                    target_ly = max(-1.0, min(1.0, target_ly))
-                    target_rx = max(-1.0, min(1.0, target_rx))
-                    target_ry = max(-1.0, min(1.0, target_ry))
-
                 except Exception:
                     pass
 
-        if target_lx == 0.0 and target_ly == 0.0:
-            lx = left_stick_state["x"]
-            ly = left_stick_state["y"]
+        # 2. VASEN TIKKU (Yhdistetään left_stick_state)
+        lx = left_stick_state["x"] + target_lx
+        ly = left_stick_state["y"] + target_ly
+        
+        mag_l = math.hypot(lx, ly)
+        if mag_l > 1.0:
+            lx /= mag_l
+            ly /= mag_l
+
+        if limiter_active:
+            mod = float(cfg.get("left_stick_limiter", {}).get("value", 0.5))
+            lx *= mod
+            ly *= mod
             
-            mag = math.hypot(lx, ly)
-            if mag > 1.0:
-                lx /= mag
-                ly /= mag
+        target_lx = max(-1.0, min(1.0, lx))
+        target_ly = max(-1.0, min(1.0, ly))
 
-            if limiter_active:
-                mod = float(cfg.get("left_stick_limiter", {}).get("value", 0.5))
-                lx *= mod
-                ly *= mod
-                
-            target_lx, target_ly = lx, ly
-
-        # Luentajonon tyhjennys ja laskenta luetaan aina jokaisella silmukan kierroksella
+        # 3. HIISIDATAN LASKENTA
         if mouse_dx_queue:
-            sum_dx = sum(mouse_dx_queue)
-            sum_dy = sum(mouse_dy_queue)
+            sum_dx = sum(mouse_dx_queue) * dpi_mult
+            sum_dy = sum(mouse_dy_queue) * dpi_mult
             mouse_dx_queue.clear()
             mouse_dy_queue.clear()
         else:
@@ -761,10 +817,19 @@ def update_loop():
         if invert_y:
             vy = -vy
 
-        # Ohjaimen oikean tatin arvo: yhdistetään akselisyötteet (passthrough + hiiri)
-        target_rx = max(-1.0, min(1.0, target_rx + vx))
-        target_ry = max(-1.0, min(1.0, target_ry + vy))
+        # 4. OIKEA TIKKU (Täysin identtinen logiikka vasemman kanssa + hiiren lisäys)
+        rx = right_stick_state["x"] + target_rx + vx
+        ry = right_stick_state["y"] + target_ry + vy
 
+        mag_r = math.hypot(rx, ry)
+        if mag_r > 1.0:
+            rx /= mag_r
+            ry /= mag_r
+
+        target_rx = max(-1.0, min(1.0, rx))
+        target_ry = max(-1.0, min(1.0, ry))
+
+        # 5. LIIPAISIMET JA OHJAIMEN PÄIVITYS
         if "LEFT_TRIGGER" in triggers_pressed: target_lt = 255
         if "RIGHT_TRIGGER" in triggers_pressed: target_rt = 255
 
@@ -822,6 +887,11 @@ def toggle_master_emulation():
     state = not cfg.get("emulation_enabled", True)
     cfg["emulation_enabled"] = state
     save_config(cfg)
+    
+    # Pysäytä kaikki makrot heti, jos emulointi kytketään pois päältä
+    if not state:
+        macro.stop_all_macros()
+
     if app_instance:
         try:
             app_instance.emulation_enabled_var.set(state)

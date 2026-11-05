@@ -2,7 +2,7 @@ import json
 import os
 from utils import CONFIG_FILE
 
-CURRENT_VERSION = "v3.3"
+CURRENT_VERSION = "v4.0"
 GITHUB_REPO = "CheeseJuusto/VGamepad"
 
 DEFAULT_CONFIG = {
